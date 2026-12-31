@@ -3,7 +3,7 @@ name: Zeus LineageOS 24.0 Kernel 5.10 Build
 on:
   push:
     branches:
-      - zeus-lineage-24-5.10
+      - zeus-lineage-24-5.10-clean
     paths:
       - '.github/workflows/Zeus-5.10-Kernel-Build.yml'
   workflow_dispatch:
@@ -23,7 +23,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache flex libelf-dev libssl-dev lld llvm python3 python-is-python3 zip
+          sudo apt-get install -y bc bison build-essential ccache device-tree-compiler flex libelf-dev libncurses-dev libssl-dev lld llvm python3 python-is-python3 zip
 
       - name: Prepare source workspace
         run: |
