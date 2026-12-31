@@ -1,0 +1,117 @@
+name: Zeus 6.6 Recovery Build Validation
+
+on:
+  push:
+    branches:
+      - universal-installer-kernel-detection
+    paths:
+      - '.github/workflows/Zeus-6.6-Recovery-Validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-zeus-6-6:
+    name: Build and inspect Zeus recovery (kernel 6.6)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Configure swap
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 24
+
+      - name: Install OrangeFox build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2
+          git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master
+          cd scripts
+          sudo bash setup/android_build_env.sh
+
+      - name: Sync OrangeFox 12.1 sources
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/OrangeFox"
+          cd "$GITHUB_WORKSPACE/OrangeFox"
+          git clone https://gitlab.com/OrangeFox/sync.git -b master
+          cd sync
+          ./orangefox_sync.sh --branch 12.1 --path "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
+          echo "FOX_ROOT=$GITHUB_WORKSPACE/OrangeFox/fox_12.1" >> "$GITHUB_ENV"
+
+      - name: Add OrangeFox recovery source
+        run: |
+          cd "$FOX_ROOT"
+          rm -rf bootable/recovery
+          git clone --depth 1 https://github.com/dopaemon/orangefox_bootable_recovery -b fox_12.1 bootable/recovery
+
+      - name: Add Zeus-capable 6.6 device tree
+        run: |
+          cd "$FOX_ROOT"
+          git clone --depth 1 https://github.com/dopaemon/TWRP-device_xiaomi_sm8450 -b fox_12.1-6.6 device/xiaomi/sm8450-common
+          ln -sfn sm8450-common device/xiaomi/zeus
+          if [ ! -d hardware/qcom-caf/bootctrl ]; then
+            git clone --depth 1 -b lineage-21.0-caf https://github.com/LineageOS/android_hardware_qcom_bootctrl hardware/qcom-caf/bootctrl
+          fi
+          grep -q '^BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE := true$' device/xiaomi/sm8450-common/BoardConfig.mk
+
+      - name: Build Zeus recovery image
+        run: |
+          cd "$FOX_ROOT"
+          sed -i 's/return sandboxConfig\.working/return false/g' build/soong/ui/build/sandbox_linux.go
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch twrp_zeus-eng
+          mka adbd recoveryimage
+
+      - name: Verify recovery image is kernel-less and fits partition
+        run: |
+          set -euo pipefail
+          PRODUCT_OUT="$FOX_ROOT/out/target/product/zeus"
+          IMAGE="$PRODUCT_OUT/recovery.img"
+          [ -s "$IMAGE" ] || { echo "recovery.img was not produced" >&2; exit 1; }
+
+          UNPACK="$RUNNER_TEMP/recovery-unpacked"
+          mkdir -p "$UNPACK"
+          python3 "$FOX_ROOT/system/tools/mkbootimg/unpack_bootimg.py" --boot_img "$IMAGE" --out "$UNPACK"
+
+          if [ ! -f "$UNPACK/kernel" ]; then
+            echo "Cannot inspect kernel payload in recovery image" >&2
+            exit 1
+          fi
+          KERNEL_SIZE=$(stat -c '%s' "$UNPACK/kernel")
+          if [ "$KERNEL_SIZE" -ne 0 ]; then
+            echo "Unsafe recovery image: embedded kernel is $KERNEL_SIZE bytes" >&2
+            exit 1
+          fi
+
+          IMAGE_SIZE=$(stat -c '%s' "$IMAGE")
+          MAX_SIZE=104857600
+          if [ "$IMAGE_SIZE" -gt "$MAX_SIZE" ]; then
+            echo "Recovery image exceeds the 100 MiB partition limit" >&2
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/zeus-recovery"
+          cp "$IMAGE" "$RUNNER_TEMP/zeus-recovery/OrangeFox-zeus-kernel-6.6.img"
+          sha256sum "$RUNNER_TEMP/zeus-recovery/OrangeFox-zeus-kernel-6.6.img" > "$RUNNER_TEMP/zeus-recovery/SHA256SUMS"
+          {
+            echo "Device: zeus"
+            echo "Kernel family: 6.6"
+            echo "Embedded recovery kernel bytes: $KERNEL_SIZE"
+            echo "Recovery image bytes: $IMAGE_SIZE"
+            echo "Partition size limit: $MAX_SIZE"
+            echo "Source device tree: dopaemon/TWRP-device_xiaomi_sm8450@fox_12.1-6.6"
+            echo "Recovery source: dopaemon/orangefox_bootable_recovery@fox_12.1"
+          } > "$RUNNER_TEMP/zeus-recovery/BUILD-VALIDATION.txt"
+
+      - name: Upload validated 6.6 image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-zeus-kernel-6.6-validation
+          path: ${{ runner.temp }}/zeus-recovery/
+          if-no-files-found: error
+          retention-days: 14
