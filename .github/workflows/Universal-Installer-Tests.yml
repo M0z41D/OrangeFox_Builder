@@ -1,0 +1,35 @@
+name: Universal Installer Tests
+
+on:
+  push:
+    branches:
+      - main
+      - universal-installer-kernel-detection
+    paths:
+      - 'universal-installer/**'
+      - '.github/workflows/Universal-Installer-Tests.yml'
+  pull_request:
+    paths:
+      - 'universal-installer/**'
+      - '.github/workflows/Universal-Installer-Tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell-tests:
+    name: Kernel and device detection tests
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate shell syntax
+        run: |
+          sh -n universal-installer/installer/detect_kernel.sh
+          sh -n universal-installer/installer/verify_device.sh
+          sh -n universal-installer/tests/*.sh
+
+      - name: Run tests
+        run: sh universal-installer/tests/run_tests.sh
