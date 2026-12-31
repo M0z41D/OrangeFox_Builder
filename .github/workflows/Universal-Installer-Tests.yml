@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   shell-tests:
-    name: Kernel and device detection tests
+    name: Kernel, device and payload safety tests
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -27,8 +27,7 @@ jobs:
 
       - name: Validate shell syntax
         run: |
-          sh -n universal-installer/installer/detect_kernel.sh
-          sh -n universal-installer/installer/verify_device.sh
+          sh -n universal-installer/installer/*.sh
           sh -n universal-installer/tests/*.sh
 
       - name: Run tests
