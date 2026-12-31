@@ -1,0 +1,109 @@
+name: Zeus LineageOS 24.0 Kernel 5.10 Build
+
+on:
+  push:
+    branches:
+      - zeus-lineage-24-5.10
+    paths:
+      - '.github/workflows/Zeus-5.10-Kernel-Build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-zeus-kernel-5-10:
+    name: Build Zeus kernel 5.10.276 from LineageOS 24.0
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache flex libelf-dev libssl-dev lld llvm python3 python-is-python3 zip
+
+      - name: Prepare source workspace
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/kernel/xiaomi"
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_kernel_xiaomi_sm8450.git "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450"
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_kernel_xiaomi_sm8450-devicetrees.git "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450-devicetrees"
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_kernel_xiaomi_sm8450-modules.git "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450-modules"
+          git clone --depth=1 --branch 11.0 https://github.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r416183b.git "$GITHUB_WORKSPACE/prebuilts-master/clang/host/linux-x86/clang-r416183b"
+
+      - name: Verify exact source and kernel configuration
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450"
+          grep -q '^VERSION = 5$' Makefile
+          grep -q '^PATCHLEVEL = 10$' Makefile
+          grep -q '^SUBLEVEL = 276$' Makefile
+          for config in \
+            arch/arm64/configs/gki_defconfig \
+            arch/arm64/configs/vendor/waipio_GKI.config \
+            arch/arm64/configs/vendor/xiaomi_GKI.config \
+            arch/arm64/configs/vendor/zeus_GKI.config \
+            arch/arm64/configs/vendor/debugfs.config; do
+            test -s "$config"
+          done
+          test -x "$GITHUB_WORKSPACE/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin/clang"
+          echo "Verified LineageOS 24.0 Zeus kernel source: Linux 5.10.276"
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450"
+          export PATH="$GITHUB_WORKSPACE/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          make O=out gki_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config \
+            arch/arm64/configs/vendor/waipio_GKI.config \
+            arch/arm64/configs/vendor/xiaomi_GKI.config \
+            arch/arm64/configs/vendor/zeus_GKI.config \
+            arch/arm64/configs/vendor/debugfs.config
+          make O=out olddefconfig
+          cp out/.config "$RUNNER_TEMP/zeus-5.10.config"
+
+      - name: Compile kernel, device trees and modules
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450"
+          export PATH="$GITHUB_WORKSPACE/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          make -j"$(nproc)" O=out Image dtbs modules
+
+      - name: Verify kernel outputs and package build artifacts
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel/xiaomi/sm8450"
+          test -s out/arch/arm64/boot/Image
+          mkdir -p "$RUNNER_TEMP/zeus-5.10"
+          cp out/arch/arm64/boot/Image "$RUNNER_TEMP/zeus-5.10/Image"
+          if [ -d out/arch/arm64/boot/dts ]; then
+            cp -a out/arch/arm64/boot/dts "$RUNNER_TEMP/zeus-5.10/dts"
+          fi
+          find out -type f -name '*.ko' -exec cp --parents {} "$RUNNER_TEMP/zeus-5.10/" \;
+          cp "$RUNNER_TEMP/zeus-5.10.config" "$RUNNER_TEMP/zeus-5.10/kernel.config"
+          {
+            echo "Device: Xiaomi 12 Pro (zeus)"
+            echo "Source: LineageOS/android_kernel_xiaomi_sm8450"
+            echo "Branch: lineage-24.0"
+            echo "Kernel version: 5.10.276"
+            echo "Build output: Image + DTBs + kernel modules"
+            echo "Note: this is a kernel build artifact, not a flashable recovery image or ZIP."
+          } > "$RUNNER_TEMP/zeus-5.10/BUILD-INFO.txt"
+          (cd "$RUNNER_TEMP/zeus-5.10" && sha256sum Image kernel.config > SHA256SUMS)
+
+      - name: Upload Zeus 5.10 kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zeus-LineageOS-24.0-Kernel-5.10.276
+          path: ${{ runner.temp }}/zeus-5.10/
+          if-no-files-found: error
+          retention-days: 14
